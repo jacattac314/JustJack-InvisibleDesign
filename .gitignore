@@ -1,0 +1,14 @@
+*.log
+.DS_Store
+log/
+logs/
+justjack-workspaces/
+.mise-cache/
+.mise-config/
+.mise-data/
+.mise-state/
+bin/mise
+**/_build/
+**/deps/
+**/.elixir_ls/
+**/cover/

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.justjack.symphony</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jack/Library/Application Support/JustJackSymphony/justjack/run-symphony-launchd.sh</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/jack/Library/Application Support/JustJackSymphony</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/Users/jack/Library/Application Support/JustJackSymphony/log/launchd.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/jack/Library/Application Support/JustJackSymphony/log/launchd.err.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/Codex.app/Contents/Resources</string>
+  </dict>
+</dict>
+</plist>
