@@ -1998,7 +1998,6 @@ defmodule SymphonyElixir.CoreTest do
 
       File.chmod!(codex_binary, 0o755)
       System.put_env("SYMP_TEST_WALL_TRACE", trace_file)
-      on_exit(fn -> System.delete_env("SYMP_TEST_WALL_TRACE") end)
 
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
