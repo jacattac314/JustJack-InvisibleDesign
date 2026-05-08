@@ -332,12 +332,12 @@ defmodule SymphonyElixir.Workspace do
   end
 
   defp handle_hook_command_result({output, 0}, workspace, issue_context, hook_name) do
-    case sanitize_hook_output_for_log(IO.iodata_to_binary(output)) do
+    case sanitize_hook_output_for_log(output) do
       "" ->
         :ok
 
       logged_output ->
-        Logger.debug(
+        Logger.info(
           "Workspace hook output hook=#{hook_name} #{issue_log_context(issue_context)} workspace=#{workspace} output=#{inspect(logged_output)}"
         )
     end
