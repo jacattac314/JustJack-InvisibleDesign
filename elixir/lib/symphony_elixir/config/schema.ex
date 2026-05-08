@@ -132,6 +132,7 @@ defmodule SymphonyElixir.Config.Schema do
       field(:max_turns, :integer, default: 20)
       field(:max_retry_backoff_ms, :integer, default: 300_000)
       field(:max_concurrent_agents_by_state, :map, default: %{})
+      field(:max_wall_time_ms, :integer)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
@@ -139,12 +140,13 @@ defmodule SymphonyElixir.Config.Schema do
       schema
       |> cast(
         attrs,
-        [:max_concurrent_agents, :max_turns, :max_retry_backoff_ms, :max_concurrent_agents_by_state],
+        [:max_concurrent_agents, :max_turns, :max_retry_backoff_ms, :max_concurrent_agents_by_state, :max_wall_time_ms],
         empty_values: []
       )
       |> validate_number(:max_concurrent_agents, greater_than: 0)
       |> validate_number(:max_turns, greater_than: 0)
       |> validate_number(:max_retry_backoff_ms, greater_than: 0)
+      |> validate_number(:max_wall_time_ms, greater_than: 0)
       |> update_change(:max_concurrent_agents_by_state, &Schema.normalize_state_limits/1)
       |> Schema.validate_state_limits(:max_concurrent_agents_by_state)
     end
@@ -273,19 +275,35 @@ defmodule SymphonyElixir.Config.Schema do
     embeds_one(:server, Server, on_replace: :update, defaults_to_struct: true)
   end
 
+  @known_root_keys ~w(tracker polling workspace worker agent codex hooks observability server)
+
+  @known_section_keys %{
+    "tracker" => ~w(kind endpoint api_key project_slug assignee active_states terminal_states),
+    "polling" => ~w(interval_ms),
+    "workspace" => ~w(root),
+    "worker" => ~w(ssh_hosts max_concurrent_agents_per_host),
+    "agent" => ~w(max_concurrent_agents max_turns max_retry_backoff_ms max_concurrent_agents_by_state max_wall_time_ms),
+    "codex" => ~w(command approval_policy thread_sandbox turn_sandbox_policy turn_timeout_ms read_timeout_ms stall_timeout_ms),
+    "hooks" => ~w(after_create before_run after_run before_remove timeout_ms),
+    "observability" => ~w(dashboard_enabled refresh_ms render_interval_ms),
+    "server" => ~w(port host)
+  }
+
   @spec parse(map()) :: {:ok, %__MODULE__{}} | {:error, {:invalid_workflow_config, String.t()}}
   def parse(config) when is_map(config) do
-    config
-    |> normalize_keys()
-    |> drop_nil_values()
-    |> changeset()
-    |> apply_action(:validate)
-    |> case do
-      {:ok, settings} ->
-        {:ok, finalize_settings(settings)}
+    normalized = config |> normalize_keys() |> drop_nil_values()
 
-      {:error, changeset} ->
-        {:error, {:invalid_workflow_config, format_errors(changeset)}}
+    with :ok <- check_unknown_keys(normalized) do
+      normalized
+      |> changeset()
+      |> apply_action(:validate)
+      |> case do
+        {:ok, settings} ->
+          {:ok, finalize_settings(settings)}
+
+        {:error, changeset} ->
+          {:error, {:invalid_workflow_config, format_errors(changeset)}}
+      end
     end
   end
 
@@ -349,6 +367,34 @@ defmodule SymphonyElixir.Config.Schema do
         end
       end)
     end)
+  end
+
+  defp check_unknown_keys(attrs) when is_map(attrs) do
+    unknown_roots =
+      attrs
+      |> Map.keys()
+      |> Enum.reject(&(&1 in @known_root_keys))
+
+    unknown_section_keys =
+      Enum.flat_map(@known_root_keys, fn section ->
+        case Map.get(attrs, section) do
+          %{} = section_attrs ->
+            known = Map.get(@known_section_keys, section, [])
+
+            section_attrs
+            |> Map.keys()
+            |> Enum.reject(&(&1 in known))
+            |> Enum.map(&"#{section}.#{&1}")
+
+          _ ->
+            []
+        end
+      end)
+
+    case Enum.sort(unknown_roots ++ unknown_section_keys) do
+      [] -> :ok
+      unknown -> {:error, {:invalid_workflow_config, "unknown config keys: #{Enum.join(unknown, ", ")}"}}
+    end
   end
 
   defp changeset(attrs) do

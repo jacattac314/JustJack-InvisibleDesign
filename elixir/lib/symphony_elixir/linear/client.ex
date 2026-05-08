@@ -170,6 +170,10 @@ defmodule SymphonyElixir.Linear.Client do
          {:ok, %{status: 200, body: body}} <- request_fun.(payload, headers) do
       {:ok, body}
     else
+      {:ok, %{status: 401}} ->
+        Logger.error("Linear API credentials expired or invalid (HTTP 401)")
+        {:error, :linear_credentials_expired}
+
       {:ok, response} ->
         Logger.error(
           "Linear GraphQL request failed status=#{response.status}" <>

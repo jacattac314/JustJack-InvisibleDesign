@@ -1816,4 +1816,299 @@ defmodule SymphonyElixir.CoreTest do
       File.rm_rf(test_root)
     end
   end
+
+  # ── Improvement 1: unknown config key rejection ───────────────────────────
+
+  test "config rejects unknown root-level keys" do
+    workflow_path = Workflow.workflow_file_path()
+
+    File.write!(workflow_path, """
+    ---
+    tracker:
+      kind: linear
+      api_key: "token"
+      project_slug: "project"
+    typo_section:
+      foo: bar
+    ---
+    You are an agent.
+    """)
+
+    SymphonyElixir.WorkflowStore.force_reload()
+
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "typo_section"
+    assert message =~ "unknown config keys"
+  end
+
+  test "config rejects unknown keys within a section" do
+    workflow_path = Workflow.workflow_file_path()
+
+    File.write!(workflow_path, """
+    ---
+    tracker:
+      kind: linear
+      api_key: "token"
+      project_slug: "project"
+    agent:
+      max_cuncurrent_agents: 5
+    ---
+    You are an agent.
+    """)
+
+    SymphonyElixir.WorkflowStore.force_reload()
+
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "agent.max_cuncurrent_agents"
+    assert message =~ "unknown config keys"
+  end
+
+  test "config rejects unknown keys in multiple sections at once" do
+    workflow_path = Workflow.workflow_file_path()
+
+    File.write!(workflow_path, """
+    ---
+    tracker:
+      kind: linear
+      api_key: "token"
+      project_slug: "project"
+    agent:
+      max_cuncurrent_agents: 5
+    codex:
+      comand: codex app-server
+    ---
+    You are an agent.
+    """)
+
+    SymphonyElixir.WorkflowStore.force_reload()
+
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "agent.max_cuncurrent_agents"
+    assert message =~ "codex.comand"
+  end
+
+  test "config accepts all known keys without error" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_api_token: "token",
+      tracker_project_slug: "project",
+      max_wall_time_ms: 120_000
+    )
+
+    assert :ok = Config.validate!()
+    assert Config.settings!().agent.max_wall_time_ms == 120_000
+  end
+
+  # ── Improvement 2: Linear 401 credential expiry ──────────────────────────
+
+  test "linear client returns credentials expired error on HTTP 401" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_api_token: "expired-token",
+      tracker_project_slug: "project"
+    )
+
+    request_fun = fn _payload, _headers ->
+      {:ok, %{status: 401, body: "Unauthorized"}}
+    end
+
+    assert {:error, :linear_credentials_expired} =
+             Client.graphql("query { viewer { id } }", %{}, request_fun: request_fun)
+  end
+
+  test "linear client still returns generic status error for non-401 failures" do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      tracker_api_token: "token",
+      tracker_project_slug: "project"
+    )
+
+    request_fun = fn _payload, _headers ->
+      {:ok, %{status: 500, body: "Internal Server Error"}}
+    end
+
+    assert {:error, {:linear_api_status, 500}} =
+             Client.graphql("query { viewer { id } }", %{}, request_fun: request_fun)
+  end
+
+  # ── Improvement 3: max_wall_time_ms ──────────────────────────────────────
+
+  test "agent.max_wall_time_ms is parsed from config" do
+    write_workflow_file!(Workflow.workflow_file_path(), max_wall_time_ms: 120_000)
+    assert Config.settings!().agent.max_wall_time_ms == 120_000
+  end
+
+  test "agent.max_wall_time_ms defaults to nil when not set" do
+    write_workflow_file!(Workflow.workflow_file_path())
+    assert Config.settings!().agent.max_wall_time_ms == nil
+  end
+
+  test "agent.max_wall_time_ms must be a positive integer" do
+    write_workflow_file!(Workflow.workflow_file_path(), max_wall_time_ms: 0)
+    assert {:error, {:invalid_workflow_config, message}} = Config.validate!()
+    assert message =~ "agent.max_wall_time_ms"
+  end
+
+  test "agent runner stops after max_wall_time_ms even when issue is still active" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-max-wall-time-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      template_repo = Path.join(test_root, "source")
+      workspace_root = Path.join(test_root, "workspaces")
+      codex_binary = Path.join(test_root, "fake-codex")
+      trace_file = Path.join(test_root, "codex.trace")
+
+      File.mkdir_p!(template_repo)
+      File.write!(Path.join(template_repo, "README.md"), "# test")
+      System.cmd("git", ["-C", template_repo, "init", "-b", "main"])
+      System.cmd("git", ["-C", template_repo, "config", "user.name", "Test User"])
+      System.cmd("git", ["-C", template_repo, "config", "user.email", "test@example.com"])
+      System.cmd("git", ["-C", template_repo, "add", "README.md"])
+      System.cmd("git", ["-C", template_repo, "commit", "-m", "initial"])
+
+      File.write!(codex_binary, """
+      #!/bin/sh
+      trace_file="${SYMP_TEST_WALL_TRACE:-/tmp/wall.trace}"
+      printf 'RUN\\n' >> "$trace_file"
+      count=0
+      while IFS= read -r line; do
+        count=$((count + 1))
+        printf 'JSON:%s\\n' "$line" >> "$trace_file"
+        case "$count" in
+          1)
+            printf '%s\\n' '{"id":1,"result":{}}'
+            ;;
+          2)
+            ;;
+          3)
+            printf '%s\\n' '{"id":2,"result":{"thread":{"id":"thread-wall"}}}'
+            ;;
+          4)
+            printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-wall-1"}}}'
+            printf '%s\\n' '{"method":"turn/completed"}'
+            ;;
+          5)
+            printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-wall-2"}}}'
+            printf '%s\\n' '{"method":"turn/completed"}'
+            ;;
+        esac
+      done
+      """)
+
+      File.chmod!(codex_binary, 0o755)
+      System.put_env("SYMP_TEST_WALL_TRACE", trace_file)
+      on_exit(fn -> System.delete_env("SYMP_TEST_WALL_TRACE") end)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        hook_after_create: "cp #{Path.join(template_repo, "README.md")} README.md",
+        codex_command: "#{codex_binary} app-server",
+        max_turns: 5,
+        max_wall_time_ms: 30_000
+      )
+
+      issue = %Issue{
+        id: "issue-wall-time",
+        identifier: "MT-WALL",
+        title: "Wall time test",
+        description: "Should stop after wall time",
+        state: "In Progress",
+        url: "https://example.org/issues/MT-WALL",
+        labels: []
+      }
+
+      # Simulate 60 seconds already elapsed — well over max_wall_time_ms of 30s
+      started_at_ms = System.monotonic_time(:millisecond) - 60_000
+
+      state_fetcher = fn [_issue_id] ->
+        {:ok, [%{issue | state: "In Progress"}]}
+      end
+
+      assert :ok =
+               AgentRunner.run(issue, nil,
+                 issue_state_fetcher: state_fetcher,
+                 started_at_ms: started_at_ms
+               )
+
+      trace = File.read!(trace_file)
+      # Only 1 turn should have run (wall time exceeded before turn 2)
+      assert length(Regex.scan(~r/"method":"turn\/start"/, trace)) == 1
+    after
+      System.delete_env("SYMP_TEST_WALL_TRACE")
+      File.rm_rf(test_root)
+    end
+  end
+
+  # ── Improvement 4: hook output logged on success ─────────────────────────
+
+  test "successful hook output is captured in logs" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-hook-output-log-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      File.mkdir_p!(workspace_root)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        hook_after_create: "echo 'hook ran successfully'"
+      )
+
+      issue = %Issue{
+        id: "hook-log-test",
+        identifier: "MT-HOOK",
+        title: "Hook log test",
+        description: "Check hook output is logged",
+        state: "In Progress"
+      }
+
+      log =
+        capture_log(fn ->
+          Workspace.create_for_issue(issue)
+        end)
+
+      assert log =~ "hook ran successfully"
+    after
+      File.rm_rf(test_root)
+    end
+  end
+
+  test "silent hook (no output) does not produce spurious log entries" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-hook-silent-#{System.unique_integer([:positive])}"
+      )
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      File.mkdir_p!(workspace_root)
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        workspace_root: workspace_root,
+        hook_after_create: "true"
+      )
+
+      issue = %Issue{
+        id: "hook-silent-test",
+        identifier: "MT-SILENT",
+        title: "Silent hook test",
+        description: "No output hook",
+        state: "In Progress"
+      }
+
+      log =
+        capture_log(fn ->
+          Workspace.create_for_issue(issue)
+        end)
+
+      refute log =~ "hook output"
+    after
+      File.rm_rf(test_root)
+    end
+  end
 end
